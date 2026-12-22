@@ -20,6 +20,16 @@ pub trait SideloadingStorage: Send + Sync {
         }
     }
 
+    /// Return false for a missing entry. Backends with native delete support
+    /// can avoid loading the secret and remove it in one operation.
+    fn delete_if_present(&self, key: &str) -> Result<bool, Report> {
+        if self.retrieve_data(key)?.is_none() {
+            return Ok(false);
+        }
+        self.delete(key)?;
+        Ok(true)
+    }
+
     fn delete(&self, key: &str) -> Result<(), Report> {
         self.store(key, "")
     }

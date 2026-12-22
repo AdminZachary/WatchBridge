@@ -124,7 +124,16 @@ pub trait AnisetteProvider {
     async fn provision(&mut self, gs: Arc<GrandSlam>) -> Result<(), Report>;
 
     fn needs_provisioning(&self) -> Result<bool, Report>;
+
+    /// Discard rejected in-memory state only for providers supporting recovery.
+    fn prepare_reprovision(&mut self) -> bool {
+        false
+    }
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("Failed to get anisette headers: {0}")]
+struct StaleProvisioning(String);
 
 #[derive(Clone)]
 pub struct AnisetteDataGenerator {
@@ -150,26 +159,27 @@ impl AnisetteDataGenerator {
             return Ok(data.clone());
         }
 
-        // trying to avoid locking as write unless necessary to promote concurrency
-        let provider = self.provider.read().await;
-
+        // Serialize refreshes so a stale response cannot reset a newer state.
+        let mut provider = self.provider.write().await;
         if provider.needs_provisioning()? {
-            drop(provider);
-            let mut provider_write = self.provider.write().await;
-            provider_write.provision(gs).await?;
-            drop(provider_write);
-
-            let provider = self.provider.read().await;
-            let data = provider.get_anisette_data().await?;
-            let arc_data = Arc::new(data);
-            self.data = Some(arc_data.clone());
-            Ok(arc_data)
-        } else {
-            let data = provider.get_anisette_data().await?;
-            let arc_data = Arc::new(data);
-            self.data = Some(arc_data.clone());
-            Ok(arc_data)
+            provider.provision(gs.clone()).await?;
         }
+        let data = match provider.get_anisette_data().await {
+            Err(e) if e.downcast_current_context::<StaleProvisioning>().is_some() => {
+                if !provider.prepare_reprovision() {
+                    return Err(e);
+                }
+                provider
+                    .provision(gs)
+                    .await
+                    .context("Anisette recovery after -45061 failed")?;
+                provider.get_anisette_data().await?
+            }
+            result => result?,
+        };
+        let data = Arc::new(data);
+        self.data = Some(data.clone());
+        Ok(data)
     }
 
     pub async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {

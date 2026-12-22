@@ -23,7 +23,8 @@ use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 use crate::{SideloadError, anisette::remote_v3::websocket::AppWebSocket};
 
-pub const DEFAULT_ANISETTE_V3_URL: &str = "https://ani.jkcoxson.com";
+pub const ANISETTE_STATE_KEY: &str = "anisette_state";
+pub const DEFAULT_ANISETTE_V3_URL: &str = "https://new.ani.sidestore.io";
 
 /// Fixed service endpoints; URL construction performs no network access.
 #[derive(Clone, Copy)]
@@ -57,8 +58,19 @@ pub fn endpoint_url(base: &str, endpoint: Endpoint) -> Result<reqwest::Url, Repo
     Ok(url)
 }
 
+fn header_error(message: String) -> Report {
+    if message
+        .split(|c: char| !c.is_ascii_digit() && c != '-')
+        .any(|v| v == "-45061")
+    {
+        return super::StaleProvisioning(message).into();
+    }
+    report!("Failed to get anisette headers").attach(message)
+}
+
 pub struct RemoteV3AnisetteProvider {
     pub state: Option<AnisetteState>,
+    client_info_override: Option<AnisetteClientInfo>,
     url: String,
     storage: Box<dyn SideloadingStorage>,
     serial_number: String,
@@ -80,6 +92,7 @@ impl RemoteV3AnisetteProvider {
     ) -> Result<Self, Report> {
         Ok(Self {
             state: None,
+            client_info_override: None,
             url: url.to_string(),
             storage,
             serial_number,
@@ -118,6 +131,11 @@ impl RemoteV3AnisetteProvider {
             Box::new(new_storage()),
             "0".to_string(),
         )
+    }
+
+    pub fn set_client_info_override(mut self, identity: AnisetteClientInfo) -> Self {
+        self.client_info_override = Some(identity);
+        self
     }
 
     pub fn set_url(mut self, url: &str) -> RemoteV3AnisetteProvider {
@@ -185,13 +203,14 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
 
                 Ok(data)
             }
-            AnisetteHeaders::GetHeadersError { message } => {
-                Err(report!("Failed to get anisette headers").attach(message))
-            }
+            AnisetteHeaders::GetHeadersError { message } => Err(header_error(message)),
         }
     }
 
     async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {
+        if let Some(identity) = &self.client_info_override {
+            return Ok(identity.clone());
+        }
         // Read public identity metadata from the already selected server.
         // This GET sends no account, provisioning or device data and does not
         // change the selected server or the existing provisioning data flow.
@@ -215,6 +234,12 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         Ok(info)
     }
 
+    fn prepare_reprovision(&mut self) -> bool {
+        // Bypass the stale stored state. Persist only after provisioning succeeds.
+        self.state = Some(AnisetteState::new());
+        true
+    }
+
     fn needs_provisioning(&self) -> Result<bool, Report> {
         if let Some(state) = &self.state {
             Ok(!state.is_provisioned())
@@ -233,7 +258,7 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
 impl RemoteV3AnisetteProvider {
     async fn get_state(&mut self, gs: Arc<GrandSlam>) -> Result<&mut AnisetteState, Report> {
         if self.state.is_none() {
-            if let Ok(Some(state)) = &self.storage.retrieve_data("anisette_state") {
+            if let Ok(Some(state)) = &self.storage.retrieve_data(ANISETTE_STATE_KEY) {
                 if let Ok(state) = plist::from_bytes(state) {
                     info!("Loaded existing anisette state");
                     self.state = Some(state);
@@ -253,12 +278,15 @@ impl RemoteV3AnisetteProvider {
             Self::provision(state, gs, &self.url, self.websocket_proxy.as_deref())
                 .await
                 .context("Failed to provision")?;
+            if !state.is_provisioned() {
+                bail!("Anisette provisioning ended without a usable state");
+            }
         }
         let buf = Vec::new();
         let mut writer = std::io::BufWriter::new(buf);
         plist::to_writer_xml(&mut writer, &state)?;
         self.storage
-            .store_data("anisette_state", &writer.into_inner()?)?;
+            .store_data(ANISETTE_STATE_KEY, &writer.into_inner()?)?;
 
         Ok(state)
     }
@@ -596,6 +624,89 @@ mod client_info_tests {
             let (provider, task) = server(vec![response]).await;
             assert!(provider.get_client_info().await.is_err());
             task.await.unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::anisette::AnisetteDataGenerator;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn override_requires_no_client_info_endpoint() {
+        let provider = RemoteV3AnisetteProvider::default()
+            .unwrap()
+            .set_url("invalid url")
+            .set_client_info_override(AnisetteClientInfo {
+                client_info: "test".into(),
+                user_agent: "agent".into(),
+            });
+        let info = provider.get_client_info().await.unwrap();
+        assert_eq!(info.client_info, "test");
+        assert_eq!(info.user_agent, "agent");
+    }
+
+    struct Fixture {
+        calls: AtomicUsize,
+        resets: usize,
+        error: &'static str,
+        persistent: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl AnisetteProvider for Fixture {
+        async fn get_anisette_data(&self) -> Result<AnisetteData, Report> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 || self.persistent {
+                return Err(header_error(self.error.into()));
+            }
+            assert_eq!(self.resets, 1);
+            Ok(AnisetteData::for_certificate_policy_tests())
+        }
+        fn prepare_reprovision(&mut self) -> bool {
+            self.resets += 1;
+            true
+        }
+        async fn provision(&mut self, _: Arc<GrandSlam>) -> Result<(), Report> {
+            assert_eq!(self.resets, 1);
+            Ok(())
+        }
+        fn needs_provisioning(&self) -> Result<bool, Report> {
+            Ok(false)
+        }
+        async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {
+            unreachable!()
+        }
+    }
+
+    #[tokio::test]
+    async fn only_exact_stale_code_recovers_once_and_success_is_cached() {
+        for (error, persistent, resets, calls) in [
+            ("not provisioned (-45061)", false, 1, 2),
+            ("-45061", true, 1, 2),
+            ("-450610", true, 0, 1),
+            ("503", true, 0, 1),
+        ] {
+            let provider = Arc::new(RwLock::new(Fixture {
+                calls: AtomicUsize::new(0),
+                resets: 0,
+                error,
+                persistent,
+            }));
+            let mut generator = AnisetteDataGenerator::new(provider.clone());
+            let gs = Arc::new(GrandSlam::for_certificate_policy_tests(
+                RemoteV3AnisetteProvider::build_reqwest_client(None).unwrap(),
+            ));
+            let result = generator.get_anisette_data(gs.clone()).await;
+            assert_eq!(result.is_err(), persistent);
+            if !persistent {
+                generator.get_anisette_data(gs).await.unwrap();
+            }
+            let state = provider.read().await;
+            assert_eq!(state.resets, resets);
+            assert_eq!(state.calls.load(Ordering::SeqCst), calls);
         }
     }
 }

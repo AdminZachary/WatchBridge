@@ -6,7 +6,7 @@ import { load } from "@tauri-apps/plugin-store";
 import { Modal } from "./components/Modal";
 import { TwoFactorDialog, type TwoFactorRequest, type TwoFactorResponse } from "./components/TwoFactorDialog";
 import { toast } from "sonner";
-import { useStore } from "./StoreContext";
+import { useAnisetteServer } from "./anisette";
 import { useError } from "./ErrorContext";
 import { Certificate } from "./pages/Certificates";
 import { useTranslation } from "react-i18next";
@@ -36,10 +36,7 @@ export const AppleID = ({
   const [loginPending, setLoginPending] = useState(false);
   const loginInProgress = useRef(false);
   const [addAccountOpen, setAddAccountOpen] = useState<boolean>(false);
-  const [anisetteServer] = useStore<string>(
-    "anisetteServer",
-    "ani.jkcoxson.com",
-  );
+  const [anisetteServer] = useAnisetteServer();
   const [certs, setCerts] = useState<Certificate[] | null>(null);
   const [selectedSerials, setSelectedSerials] = useState<string[]>([]);
   const [chooseCertsOpen, setChooseCertsOpen] = useState<boolean>(false);

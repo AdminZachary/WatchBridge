@@ -1,6 +1,9 @@
 use futures::FutureExt;
 use isideload::{
-    anisette::{AnisetteClientInfo, remote_v3::RemoteV3AnisetteProvider},
+    anisette::{
+        AnisetteClientInfo,
+        remote_v3::{ANISETTE_STATE_KEY, RemoteV3AnisetteProvider},
+    },
     auth::apple_account::{AppleAccount, TwoFactorCallbackParams},
     dev::{
         app_ids::{AppIdsApi, ListAppIdsResponse},
@@ -211,33 +214,22 @@ pub fn invalidate_account(sideloader_state: State<'_, SideloaderMutex>) {
 }
 
 #[tauri::command]
-pub fn reset_anisette_state() -> Result<bool, AppError> {
-    let state_entry = Entry::new(KEYRING_SERVICE, "anisette_state").map_err(|e| {
-        AppError::KeyringWithMessage(
-            "Failed to create keyring entry for anisette".into(),
-            e.to_string(),
-        )
-    })?;
+pub fn reset_anisette_state(app: AppHandle) -> Result<bool, AppError> {
+    create_sideloading_storage(&app)?
+        .delete_if_present(ANISETTE_STATE_KEY)
+        .map_err(|e| AppError::Storage("Failed to reset anisette state".into(), e.to_string()))
+}
 
-    match state_entry.delete_credential() {
-        Ok(_) => {
-            debug!("Anisette state deleted from keyring.");
-            Ok(true)
-        }
-        Err(keyring::Error::NoEntry) => {
-            debug!("No existing anisette state found in keyring, nothing to delete.");
-            Ok(false)
-        }
-        Err(e) => Err(AppError::KeyringWithMessage(
-            "Failed to delete anisette state".into(),
-            e.to_string(),
-        )),
+// Match iLoader v2.4.5 for interactive sign-in. Keep the older -23782 fallback.
+fn interactive_client_identity() -> AnisetteClientInfo {
+    AnisetteClientInfo {
+        client_info:
+            "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+                .into(),
+        user_agent: "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0".into(),
     }
 }
 
-/// -23782 fallback identity: used only when Apple rejects the server-reported
-/// one for the account (macOS 27.0 shipping build, same version claim as
-/// upstream iLoader). Drop it once servers report an accepted identity.
 pub(crate) fn apple_client_identity() -> AnisetteClientInfo {
     AnisetteClientInfo {
         client_info: "<Mac15,7> <macOS;27.0;26A428> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
@@ -275,6 +267,7 @@ async fn login(
             RemoteV3AnisetteProvider::default()?
                 .set_serial_number("0".to_string())
                 .set_storage(create_sideloading_storage(app)?)
+                .set_client_info_override(interactive_client_identity())
                 .set_url(&anisette_url),
         )
         .fallback_client_identity(Some(apple_client_identity()))

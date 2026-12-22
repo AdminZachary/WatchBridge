@@ -36,10 +36,14 @@ impl SideloadingStorage for KeyringStorage {
     }
 
     fn delete(&self, key: &str) -> Result<(), Report> {
+        self.delete_if_present(key).map(|_| ())
+    }
+
+    fn delete_if_present(&self, key: &str) -> Result<bool, Report> {
         let entry = Entry::new(&self.service_name, key)?;
         match entry.delete_credential() {
-            Ok(()) => Ok(()),
-            Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
             Err(e) => Err(e.into()),
         }
     }

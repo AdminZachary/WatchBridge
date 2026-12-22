@@ -88,3 +88,22 @@ headroom permit another unpaced probe. These observations are neither TCP ACKs
 nor Watch delivery rates. Relevant background:
 https://www.rfc-editor.org/rfc/rfc5681.html and
 https://www.rfc-editor.org/rfc/rfc6298.html (smoothing only, not RTO behavior).
+
+## WatchBridge sign-in compatibility
+
+Interactive sign-in uses the identity override from
+[iLoader v2.4.5](https://github.com/nab138/iloader/blob/v2.4.5/src-tauri/src/account.rs#L200-L212).
+The provider still obtains the identity from the selected server when no override
+is configured, including during automatic renewal. Both paths retain the existing
+GrandSlam fallback for -23782.
+
+Recovery follows the [isideload 0.6.3 provider](https://github.com/nab138/isideload/blob/72047a9617b06d4ffee584b74519adad62f8a870/isideload/src/anisette/remote_v3/mod.rs#L217-L223).
+Only a get_headers error containing the exact -45061 code triggers one fresh
+provisioning attempt and one new header request. This does not replay Apple
+login or installation. Manual reset uses the active storage backend and the
+existing WatchBridge anisette_state key.
+
+The local candidate uses the five active presets from
+[iLoader v2.4.5](https://github.com/nab138/iloader/blob/v2.4.5/src/pages/Settings.tsx#L38-L46).
+WatchBridge defaults to new.ani.sidestore.io. Saved server choices and existing
+renewal configurations are preserved. No automatic provider switching occurs.

@@ -39,6 +39,18 @@ impl SideloadingStorage for FsStorage {
         }
     }
 
+    fn delete_if_present(&self, key: &str) -> Result<bool, Report> {
+        // The reset command only needs a single entry in the storage directory.
+        if Path::new(key).file_name() != Some(std::ffi::OsStr::new(key)) {
+            bail!("Expected a single storage key");
+        }
+        match isideload_vfs::fs::remove_file(self.path.join(key)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(report!(e).context("Failed to delete stored file").into()),
+        }
+    }
+
     fn store(&self, key: &str, value: &str) -> Result<(), Report> {
         self.store_data(key, value.as_bytes())
     }
@@ -49,5 +61,27 @@ impl SideloadingStorage for FsStorage {
             Ok(None) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anisette::remote_v3::ANISETTE_STATE_KEY;
+
+    #[test]
+    fn reset_removes_only_the_selected_state_and_reports_absence() {
+        let dir = std::env::temp_dir().join(format!("watchbridge-reset-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        let storage = FsStorage::new(dir.clone());
+        storage.store_data(ANISETTE_STATE_KEY, &[255, 0]).unwrap();
+        storage.store("other", "keep").unwrap();
+        assert!(storage.delete_if_present("../outside").is_err());
+        assert!(storage.delete_if_present(ANISETTE_STATE_KEY).unwrap());
+        assert!(!dir.join(ANISETTE_STATE_KEY).exists());
+        assert!(!storage.delete_if_present(ANISETTE_STATE_KEY).unwrap());
+        assert_eq!(storage.retrieve("other").unwrap().as_deref(), Some("keep"));
+        std::fs::remove_file(dir.join("other")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

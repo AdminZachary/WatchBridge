@@ -1,5 +1,6 @@
 import "./Settings.css";
 import { useStore } from "../StoreContext";
+import { anisetteServers, useAnisetteServer } from "../anisette";
 import { useEffect, useState } from "react";
 import { LogLevel, useLogs } from "../LogContext";
 import { Modal } from "../components/Modal";
@@ -24,17 +25,6 @@ type SettingsProps = {
   checkKeyring: () => Promise<void>;
 };
 
-let anisetteServers = [
-  ["ani.jkcoxson.com", "jkcoxson (third-party)"],
-  ["ani.sidestore.io", "SideStore (.io)"],
-  ["ani.stikstore.app", "StikStore"],
-  ["ani.sidestore.app", "SideStore (.app)"],
-  ["ani.sidestore.zip", "SideStore (.zip)"],
-  ["ani.846969.xyz", "SideStore (.xyz)"],
-  ["ani.neoarz.xyz", "neoarz"],
-  ["ani.xu30.top", "SteX"],
-  ["anisette.wedotstud.io", "WE. Studio"],
-];
 export const Settings = ({
   ensureSelectedDevice,
   setSelectedDevice,
@@ -43,10 +33,7 @@ export const Settings = ({
   checkKeyring,
 }: SettingsProps) => {
   const { t } = useTranslation();
-  const [anisetteServer, setAnisetteServer] = useStore<string>(
-    "anisetteServer",
-    "ani.jkcoxson.com",
-  );
+  const [anisetteServer, setAnisetteServer] = useAnisetteServer();
 
   const [overrideKeyring, setOverrideKeyring] = useStore<boolean>(
     "overrideKeyring",
@@ -85,10 +72,6 @@ export const Settings = ({
   const { err } = useError();
   const { confirm } = useDialog();
 
-  const anisetteOptions = anisetteServers.map(([value, label]) => ({
-    value,
-    label,
-  }));
   const logLevelOptions = [
     // { value: String(LogLevel.Trace), label: "Trace" },
     { value: String(LogLevel.Debug), label: t("settings.debug") },
@@ -142,7 +125,7 @@ export const Settings = ({
         <Dropdown
           label={t("settings.anisette_server")}
           labelId="anisette-label"
-          options={anisetteOptions}
+          options={anisetteServers}
           value={anisetteServer}
           onChange={setAnisetteServer}
           allowCustom

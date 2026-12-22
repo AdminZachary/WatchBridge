@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useTranslation } from "react-i18next";
-import { useStore } from "../StoreContext";
+import { useAnisetteServer } from "../anisette";
 import { DeviceInfo } from "../Device";
 import { WifiRenewal } from "./WifiRenewal";
 import "./RenewalSetups.css";
@@ -39,7 +39,7 @@ export function RenewalSetups({ device, account, installOnce }: { device: Device
   const [detailsId, setDetailsId] = useState<string | null>(null);
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [troubleshooting, setTroubleshooting] = useState(false);
-  const [anisetteServer] = useStore<string>("anisetteServer", "ani.jkcoxson.com");
+  const [anisetteServer] = useAnisetteServer();
   const anisetteUrl = /^https?:\/\//i.test(anisetteServer) ? anisetteServer : `https://${anisetteServer}`;
   const request = useRef(0);
   const mounted = useRef(true);
