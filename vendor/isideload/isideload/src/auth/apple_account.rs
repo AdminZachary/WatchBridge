@@ -921,7 +921,7 @@ impl AppleAccount {
             .await
             .context("Failed to send initial login request")?
             .check_grandslam_error()
-            ; match response { Ok(ok_resp) => break (gs_service_url, cpd, srp_client, a, ok_resp), Err(err) => { if format!("{:?}", err).contains(&ERROR_ENVIRONMENT_MISMATCH.to_string()) && attempt < MAX_IDENTITIES { warn!("GrandSlam returned {} (environment mismatch) on attempt {}/{}, reprovisioning for a new identity", ERROR_ENVIRONMENT_MISMATCH, attempt, MAX_IDENTITIES); if self.anisette_generator.reprovision_for_new_identity().await { continue; } } return Err(err).context("GrandSlam error during initial login request"); } } } };
+            ; match response { Ok(ok_resp) => break (gs_service_url, cpd, srp_client, a, ok_resp), Err(err) => { if format!("{:?}", err).contains(&ERROR_ENVIRONMENT_MISMATCH.to_string()) && attempt < MAX_IDENTITIES { warn!("GrandSlam returned {} (environment mismatch) on attempt {}/{}, reprovisioning for a new identity", ERROR_ENVIRONMENT_MISMATCH, attempt, MAX_IDENTITIES); if self.anisette_generator.reprovision_for_new_identity().await { continue; } } return Err::<LoginState, _>(err).context("GrandSlam error during initial login request").map_err(Into::into); } } } };
 
         debug!("Login step 1 completed");
 
