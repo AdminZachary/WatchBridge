@@ -186,4 +186,15 @@ impl AnisetteDataGenerator {
         let provider = self.provider.read().await;
         provider.get_client_info().await
     }
+
+    /// Discard the current anisette identity so the next fetch provisions a new one.
+    pub async fn reprovision_for_new_identity(&mut self) -> bool {
+        let mut provider = self.provider.write().await;
+        if provider.prepare_reprovision() {
+            self.data = None;
+            true
+        } else {
+            false
+        }
+    }
 }
