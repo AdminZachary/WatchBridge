@@ -224,7 +224,7 @@ pub fn reset_anisette_state(app: AppHandle) -> Result<bool, AppError> {
 fn interactive_client_identity() -> AnisetteClientInfo {
     AnisetteClientInfo {
         client_info:
-            "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+            "<MacBookPro17,1> <Mac OS X;26.2.2;25C56> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
                 .into(),
         user_agent: "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0".into(),
     }
