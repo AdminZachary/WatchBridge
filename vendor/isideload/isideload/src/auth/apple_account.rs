@@ -28,6 +28,30 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use srp::{ClientVerifier, groups::G2048};
 use tracing::{debug, error, info, warn};
+/// Maximum anisette identities offered to Apple per server on -29004 before
+/// giving up. Since 2026-12-25 Apple rejects roughly 11 in 12 new identities.
+const MAX_IDENTITIES: usize = 20;
+
+/// GrandSlam error when Apple refuses the anisette identity before checking
+/// the account ("possible environment mismatch").
+const ERROR_ENVIRONMENT_MISMATCH: i64 = -29004;
+
+/// App identity headers sent with the password exchange (`init`, `complete`).
+/// Since 2026-12-25 Apple answers an `init` that names no app with -20970
+/// before checking the account. Leave `apptokens` and `gsa.apple.com/auth`
+/// without them.
+fn app_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "X-Apple-I-Client-Bundle-Id",
+        HeaderValue::from_static("io.github.adminzachary.watchbridge"),
+    );
+    headers.insert(
+        "X-Apple-Client-App-Name",
+        HeaderValue::from_static("WatchBridge"),
+    );
+    headers
+}
 
 pub struct AppleAccount {
     pub email: String,
@@ -858,7 +882,7 @@ impl AppleAccount {
     }
 
     async fn login_inner(&mut self, password: &str) -> Result<LoginState, Report> {
-        let anisette_data = self
+        let (gs_service_url, cpd, srp_client, a, response) = { let mut attempt = 0usize; loop { attempt += 1; let anisette_data = self
             .anisette_generator
             .get_anisette_data(self.grandslam_client.clone())
             .await
@@ -893,11 +917,11 @@ impl AppleAccount {
 
         let response = self
             .grandslam_client
-            .plist_request(&gs_service_url, &req1, None, self.err_429_retries)
+            .plist_request(&gs_service_url, &req1, Some(app_headers()), self.err_429_retries)
             .await
             .context("Failed to send initial login request")?
             .check_grandslam_error()
-            .context("GrandSlam error during initial login request")?;
+            ; match response { Ok(ok_resp) => break (gs_service_url, cpd, srp_client, a, ok_resp), Err(err) => { if format!("{:?}", err).contains(&ERROR_ENVIRONMENT_MISMATCH.to_string()) && attempt < MAX_IDENTITIES { warn!("GrandSlam returned {} (environment mismatch) on attempt {}/{}, reprovisioning for a new identity", ERROR_ENVIRONMENT_MISMATCH, attempt, MAX_IDENTITIES); if self.anisette_generator.reprovision_for_new_identity().await { continue; } } return Err(err).context("GrandSlam error during initial login request"); } } } };
 
         debug!("Login step 1 completed");
 
@@ -957,12 +981,12 @@ impl AppleAccount {
 
         debug!("Sending proof login request");
 
-        let mut close_headers = HeaderMap::new();
-        close_headers.insert("Connection", HeaderValue::from_static("close"));
+        let mut proof_headers = app_headers();
+        proof_headers.insert("Connection", HeaderValue::from_static("close"));
 
         let response2 = self
             .grandslam_client
-            .plist_request(&gs_service_url, &req2, Some(close_headers), self.err_429_retries)
+            .plist_request(&gs_service_url, &req2, Some(proof_headers), self.err_429_retries)
             .await
             .context("Failed to send proof login request")?
             .check_grandslam_error()
