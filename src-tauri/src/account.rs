@@ -217,10 +217,12 @@ pub fn invalidate_account(sideloader_state: State<'_, SideloaderMutex>) {
 pub fn reset_anisette_state(app: AppHandle) -> Result<bool, AppError> {
     create_sideloading_storage(&app)?
         .delete_if_present(ANISETTE_STATE_KEY)
+        .inspect(|deleted| tracing::info!(target: "watchbridge_auth", deleted = *deleted, "Anisette reset completed"))
+        .inspect_err(|_| tracing::warn!(target: "watchbridge_auth", "Anisette reset failed"))
         .map_err(|e| AppError::Storage("Failed to reset anisette state".into(), e.to_string()))
 }
 
-// Match iLoader v2.4.5 for interactive sign-in. Keep the older -23782 fallback.
+// Match iLoader v2.4.8 for interactive sign-in. Keep the older -23782 fallback.
 fn interactive_client_identity() -> AnisetteClientInfo {
     AnisetteClientInfo {
         client_info:
@@ -272,7 +274,8 @@ async fn login(
         )
         .fallback_client_identity(Some(apple_client_identity()))
         .login(password, Box::new(tfa_closure))
-        .await?;
+        .await
+        .map_err(crate::error::sign_in_error)?;
 
     debug!("Logged in");
 

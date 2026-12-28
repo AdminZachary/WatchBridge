@@ -136,3 +136,91 @@ impl From<Report> for AppError {
         AppError::Misc(report_str)
     }
 }
+
+// Authentication reports may contain server responses, URLs and source paths.
+// Only typed codes and fixed descriptions may cross the webview boundary.
+pub(crate) fn sign_in_error(report: Report) -> AppError {
+    let mut anisette = false;
+    let mut status = None;
+    let mut timeout = false;
+    for cause in report.iter_reports() {
+        if let Some(SideloadError::AuthWithMessage(code, _)) =
+            cause.downcast_current_context::<SideloadError>()
+        {
+            return match *code {
+                -20209 => AppError::AccountLocked("Apple Account locked (-20209)".into()),
+                -22411 => AppError::Auth("err.apple_token_unavailable".into()),
+                _ => AppError::Auth(format!("Apple authentication failed (error {code})")),
+            };
+        }
+        if cause.downcast_current_context::<keyring::Error>().is_some() {
+            return AppError::Keyring("Unable to access secure storage".into());
+        }
+        anisette |= matches!(
+            cause.downcast_current_context::<&'static str>().copied(),
+            Some(
+                "Failed to get anisette data for login"
+                    | "Failed to get anisette client info"
+                    | "Failed to get anisette headers"
+                    | "Anisette resync failed"
+            )
+        );
+        if let Some(http) = cause.downcast_current_context::<reqwest::Error>() {
+            status = http.status().map(|s| s.as_u16()).or(status);
+            timeout |= http.is_timeout();
+        }
+    }
+    let detail = match status {
+        Some(code) => format!(" (HTTP {code})"),
+        None if timeout => " (timeout)".to_owned(),
+        None => String::new(),
+    };
+    if anisette {
+        AppError::Anisette(format!("Anisette request failed{detail}"))
+    } else {
+        AppError::Auth(format!("Apple sign-in failed{detail}"))
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_errors_preserve_codes_without_server_data() {
+        for (code, kind) in [
+            (-29004, "auth"),
+            (-20209, "account_locked"),
+            (-22411, "auth"),
+        ] {
+            let report: Report = rootcause::report!(SideloadError::AuthWithMessage(
+                code,
+                "private-response".into()
+            ))
+            .context("private-context")
+            .into();
+            let error = sign_in_error(report);
+            let json = serde_json::to_value(error).unwrap();
+            assert_eq!(json["type"], kind);
+            assert!(!json.to_string().contains("private"));
+            if code == -29004 {
+                assert!(json.to_string().contains("-29004"));
+            }
+        }
+    }
+
+    #[test]
+    fn sign_in_errors_never_forward_raw_reports() {
+        let report: Report = rootcause::report!("private-response")
+            .context("Failed to get anisette data for login")
+            .into();
+        let error = sign_in_error(report);
+        assert!(matches!(error, AppError::Anisette(_)));
+        assert!(!error.to_string().contains("private"));
+        assert!(
+            !sign_in_error(rootcause::report!("private-context").into())
+                .to_string()
+                .contains("private")
+        );
+    }
+}

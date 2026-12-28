@@ -65,7 +65,7 @@ python3 scripts/Collect-Licenses.py --output "$artifacts/LICENSES.zip"
 
 bundles=""
 if [[ $build_executable -eq 1 ]]; then
-    bun run tauri build --bundles deb,rpm --config src-tauri/ci.conf.json -- --locked
+    python3 scripts/Build-Release.py --bundles deb,rpm --config src-tauri/ci.conf.json -- --locked
     bundle_dir="$repository/src-tauri/target/release/bundle"
     cp "$bundle_dir"/deb/*.deb "$bundle_dir"/rpm/*.rpm "$artifacts/"
     bundles="$(cd "$artifacts" && ls WatchBridge*.deb WatchBridge*.rpm | paste -sd, -)"

@@ -66,7 +66,7 @@ python3 scripts/Collect-Licenses.py --output "$artifacts/LICENSES.zip"
 app_zip=""
 app_dmg=""
 if [[ $build_executable -eq 1 ]]; then
-    bun run tauri build --bundles app --config src-tauri/ci.conf.json -- --locked
+    python3 scripts/Build-Release.py --bundles app --config src-tauri/ci.conf.json -- --locked
     app_path="$repository/src-tauri/target/release/bundle/macos/WatchBridge.app"
     if [[ ! -d "$app_path" ]]; then
         echo "expected app bundle at $app_path" >&2

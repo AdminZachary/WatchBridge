@@ -67,9 +67,9 @@ try {
     $executable = $null
     $executableHash = $null
     if ($BuildExecutable) {
-        $arguments = @('run', 'tauri', 'build', '--no-bundle', '--config', 'src-tauri/ci.conf.json', '--', '--locked')
+        $arguments = @('scripts/Build-Release.py', '--no-bundle', '--config', 'src-tauri/ci.conf.json', '--', '--locked')
         if ($Offline) { $arguments += '--offline' }
-        Run 'bun' $arguments
+        Run 'python' $arguments
         $executable = Join-Path $artifacts 'WatchBridge.exe'
         Copy-Item -LiteralPath (Join-Path $target 'release/iloader.exe') -Destination $executable
         $executableHash = Hash $executable

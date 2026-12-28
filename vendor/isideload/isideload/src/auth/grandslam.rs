@@ -1,7 +1,6 @@
 use super::middleware::WasmProxyMiddleware;
 use plist::Dictionary;
 use plist_macro::plist_to_xml_string;
-use plist_macro::pretty_print_dictionary;
 #[cfg(not(feature = "wasm"))]
 use reqwest::Certificate;
 use reqwest::{
@@ -208,17 +207,13 @@ impl GrandSlam {
             .context("Failed to read grandslam response as text")?;
 
         let dict: Dictionary = plist::from_bytes(resp.as_bytes())
-            .context("Failed to parse grandslam response plist")
-            .attach_with(|| resp.clone())?;
+            .context("Failed to parse grandslam response plist")?;
 
         let response_plist = dict
             .get("Response")
             .and_then(|v| v.as_dictionary())
             .cloned()
-            .ok_or_else(|| {
-                report!("grandslam response missing 'Response'")
-                    .attach(pretty_print_dictionary(&dict))
-            })?;
+            .ok_or_else(|| report!("grandslam response missing 'Response'"))?;
 
         // On -23782, Apple rejected the server-reported identity for this
         // account: switch to the fallback once and resend the request.

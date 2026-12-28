@@ -238,7 +238,7 @@ impl AppleAccount {
         C: Fn(TwoFactorCallbackParams) -> Fut + Send + Sync,
         Fut: Future<Output = Result<TwoFactorCallbackResponse, Report>>,
     {
-        info!("Logging in to Apple ID: {}", censor_email(&self.email));
+        info!("Logging in to Apple ID");
         if self.debug {
             warn!("Debug mode enabled: this is a security risk!");
         }
@@ -514,8 +514,7 @@ impl AppleAccount {
             .context("Failed to read trusted device 2FA response text")?;
 
         let plist: Dictionary = plist::from_bytes(res.as_bytes())
-            .context("Failed to parse trusted device response plist")
-            .attach_with(|| res.clone())?;
+            .context("Failed to parse trusted device response plist")?;
         let res = plist
             .check_grandslam_error()
             .context("Trusted device 2FA rejected");
@@ -526,7 +525,7 @@ impl AppleAccount {
                         &SideloadError::AuthWithMessage(code, ref message) => match code {
                             // Incorrect Verification Code, let the user try again
                             -21669 => {
-                                warn!("{} - {}", code, message);
+                                warn!("Verification failed ({code})");
                                 self.last_error = format!("{} - {}", code, message).into();
 
                                 return Ok(LoginState::NeedsDevice2FAVerification);
@@ -614,7 +613,7 @@ impl AppleAccount {
             }
             SmsSendOutcome::ServiceError(error) => {
                 if error.code == "-28248" {
-                    warn!("{} - {}", error.title, error.message);
+                    warn!("SMS verification failed");
                     self.last_error = format!("{} - {}", error.title, error.message).into();
                     return Ok(LoginState::NeedsUnknown2FA);
                 }
@@ -623,7 +622,7 @@ impl AppleAccount {
                     // Apple refused to send a new SMS, but the last code sent is
                     // still valid: keep the selected number and let the user
                     // enter it without triggering another send.
-                    warn!("{} - {}", error.title, error.message);
+                    warn!("SMS verification failed");
                     self.last_error = format!("{} - {}", error.title, error.message).into();
                     return Ok(LoginState::NeedsSMS2FAVerification(id));
                 }
@@ -672,12 +671,12 @@ impl AppleAccount {
             .await
             .context("Failed to read SMS 2FA error response text")?;
         if !status.is_success() {
-            // try to parse as json, if it fails, just bail with the text
+            // Keep the HTTP status if the response is not a service error.
             let error = Self::parse_sms_error(text, status.as_u16())?;
 
             if error.code == "-21669" {
                 // Incorrect Verification Code, let the user try again
-                warn!("{} - {}", error.title, error.message);
+                warn!("SMS verification failed");
                 self.last_error = format!("{} - {}", error.title, error.message).into();
                 return Ok(LoginState::NeedsSMS2FAVerification(id));
             }
@@ -731,11 +730,7 @@ impl AppleAccount {
             ));
         }
 
-        bail!(
-            "SMS 2FA request failed with http status {}: {}",
-            status,
-            text
-        );
+        bail!("SMS 2FA request failed with http status {}", status);
     }
 
     fn parse_sms_service_error(text: &str) -> Option<SMSTwoFactorError> {
@@ -762,13 +757,8 @@ impl AppleAccount {
     }
 
     fn parse_sms_error(text: String, status: u16) -> Result<SMSTwoFactorError, Report> {
-        Self::parse_sms_service_error(&text).ok_or_else(|| {
-            report!(
-                "SMS 2FA code submission failed with http status {}: {}",
-                status,
-                text
-            )
-        })
+        Self::parse_sms_service_error(&text)
+            .ok_or_else(|| report!("SMS 2FA code submission failed with http status {}", status))
     }
 
     /// Refresh the trusted phone numbers, tolerating failure: the trusted-device
@@ -811,25 +801,23 @@ impl AppleAccount {
             let numbers: Vec<TrustedNumber> = serde_json::from_value(numbers.clone())
                 .context("Failed to parse trusted phone numbers")?;
             debug!(
-                "Retrieved {} trusted phone numbers (status {}): {:?}",
+                "Retrieved {} trusted phone numbers (status {})",
                 numbers.len(),
-                status,
-                numbers
+                status
             );
             return Ok(numbers);
         }
 
         bail!(
-            "Failed to retrieve trusted phone numbers (status {}): {}",
-            status,
-            text
+            "Failed to retrieve trusted phone numbers (status {})",
+            status
         );
     }
 
     fn select_number(&self, selected_number_id: u32) -> Result<LoginState, Report> {
         let numbers = self.trusted_phone_numbers.clone().unwrap_or_default();
         if let Some(number) = numbers.iter().find(|n| n.id == selected_number_id) {
-            debug!("Selected trusted number: {}", number.number_with_dial_code);
+            debug!("Selected trusted number");
             return Ok(LoginState::NeedsSMS2FA(number.id));
         }
         bail!("Selected trusted number ID not found in trusted numbers");
@@ -901,7 +889,6 @@ impl AppleAccount {
             .context("Failed to get anisette data for login")?;
 
         let gs_service_url = self.grandslam_client.get_url("gsService")?;
-        debug!("GrandSlam service URL: {}", gs_service_url);
 
         let mut cpd = anisette_data.get_client_provided_data();
 
@@ -1234,25 +1221,4 @@ pub struct AppToken {
     pub token: String,
     pub duration: u64,
     pub expiry: u64,
-}
-
-fn censor_email(email: &str) -> String {
-    if std::env::var("DEBUG_SENSITIVE").is_ok() {
-        return email.to_string();
-    }
-    if let Some(at_pos) = email.find('@') {
-        let (local, domain) = email.split_at(at_pos);
-        if local.len() <= 2 {
-            format!("{}***{}", &local[0..1], &domain)
-        } else {
-            format!(
-                "{}***{}{}",
-                &local[0..1],
-                &local[local.len() - 1..],
-                &domain
-            )
-        }
-    } else {
-        "***".to_string()
-    }
 }

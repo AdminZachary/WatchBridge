@@ -349,7 +349,7 @@ impl RemoteV3AnisetteProvider {
 
         let websocket_url = endpoint_url(url, Endpoint::Provisioning)?.to_string();
 
-        debug!("Starting provisioning at {}", websocket_url);
+        debug!("Starting provisioning");
         // let (mut ws_stream, _) = timeout(
         //     Duration::from_secs(30),
         //     tokio_tungstenite::connect_async(&websocket_url),
@@ -376,7 +376,7 @@ impl RemoteV3AnisetteProvider {
                 WsMessage::Text(t) => t,
             };
 
-            debug!("Received provisioning message: {}", text);
+            debug!("Received provisioning message");
             let provision_msg: ProvisioningMessage = serde_json::from_str(&text)?;
 
             match provision_msg {

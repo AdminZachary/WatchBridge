@@ -7,11 +7,21 @@ use tracing_subscriber::{Layer, registry::LookupSpan};
 /// Protocol dependencies can log entire pairing/plist/authentication payloads.
 /// This is a hard global ceiling, independent of optional sink verbosity filters.
 pub fn safe_log_metadata(metadata: &tracing::Metadata<'_>) -> bool {
-    let protocol_dependency = ["idevice", "isideload", "apple_codesign", "keyring"]
-        .iter()
-        .any(|prefix| {
-            metadata.target() == *prefix || metadata.target().starts_with(&format!("{prefix}::"))
-        });
+    let protocol_dependency = [
+        "idevice",
+        "isideload",
+        "apple_codesign",
+        "keyring",
+        "hyper",
+        "hyper_util",
+        "reqwest",
+        "tungstenite",
+        "tokio_tungstenite",
+    ]
+    .iter()
+    .any(|prefix| {
+        metadata.target() == *prefix || metadata.target().starts_with(&format!("{prefix}::"))
+    });
     let install_progress = [
         "isideload::sideload::sideloader",
         "isideload::sideload::watch_install",
@@ -70,12 +80,15 @@ mod tests {
             tracing::debug!(target: "isideload::anisette::remote_v3", payload = ?MustNotFormat, "test-provisioning-sentinel");
             tracing::debug!(target: "isideload::auth::apple_account", payload = ?MustNotFormat, "test-auth-sentinel");
             tracing::debug!(target: "isideload::sideload::watch_install", payload = ?MustNotFormat, "test-watch-debug-sentinel");
+            tracing::debug!(target: "hyper_util::client", "test-network-host-sentinel");
+            tracing::debug!(target: "reqwest::connect", "test-network-url-sentinel");
             tracing::info!(target: "iloader", "safe-operation-progress");
             tracing::info!(target: "isideload::sideload::watch_install", "watch-install-progress");
         });
         let bytes = output.lock().unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("test-sensitive-dictionary-sentinel"));
+        assert!(!text.contains("test-network-"));
         assert!(text.contains("safe-operation-progress"));
         assert!(text.contains("watch-install-progress"));
         assert_eq!(frontend_records.lock().unwrap().len(), 2);
