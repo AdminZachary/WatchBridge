@@ -1,6 +1,7 @@
 use std::{future::Future, sync::Arc};
 
 mod noninteractive;
+mod resync;
 pub use noninteractive::NoninteractiveLoginError;
 
 use crate::{
@@ -161,8 +162,13 @@ impl AppleAccount {
             .await
             .context("Failed to get anisette client info")?;
 
-        let grandslam_client =
-            GrandSlam::new(client_info, fallback_client_identity, debug, proxy_url.clone()).await?;
+        let grandslam_client = GrandSlam::new(
+            client_info,
+            fallback_client_identity,
+            debug,
+            proxy_url.clone(),
+        )
+        .await?;
 
         Ok(AppleAccount {
             email: email.to_string(),
@@ -857,6 +863,36 @@ impl AppleAccount {
         Ok(headers)
     }
 
+    async fn send_init_request(
+        &mut self,
+        gs_service_url: &str,
+        cpd: &Dictionary,
+        a_pub: &[u8],
+    ) -> Result<Dictionary, Report> {
+        debug!("Sending initial login request");
+        let req1 = plist!(dict {
+            "Header": {
+                "Version": "1.0.1"
+            },
+            "Request": {
+                "A2k": a_pub, // A2k = client public ephemeral
+                "cpd": cpd.clone(), // cpd = client provided data
+                "o": "init", // o = operation
+                "ps": [ // ps = protocols supported
+                    "s2k", // password sent as sha256
+                    "s2k_fo" // password sent as utf8 hex string of sha256
+                ],
+                "u": self.email.clone(), // u = username
+            }
+        });
+
+        Ok(self
+            .grandslam_client
+            .plist_request(gs_service_url, &req1, None, self.err_429_retries)
+            .await
+            .context("Failed to send initial login request")?)
+    }
+
     async fn login_inner(&mut self, password: &str) -> Result<LoginState, Report> {
         let anisette_data = self
             .anisette_generator
@@ -867,38 +903,35 @@ impl AppleAccount {
         let gs_service_url = self.grandslam_client.get_url("gsService")?;
         debug!("GrandSlam service URL: {}", gs_service_url);
 
-        let cpd = anisette_data.get_client_provided_data();
+        let mut cpd = anisette_data.get_client_provided_data();
 
         let srp_client = srp::Client::<G2048, Sha256>::new_with_options(false);
         let a: Vec<u8> = (0..32).map(|_| rand::random::<u8>()).collect();
         let a_pub = srp_client.compute_public_ephemeral(&a);
 
-        let req1 = plist!(dict {
-            "Header": {
-                "Version": "1.0.1"
-            },
-            "Request": {
-                "A2k": a_pub, // A2k = client public ephemeral
-                "cpd": cpd.clone(), // cpd = client provided data
-                "o": "init", // o = operation
-                "ps": [ // ps = protocols supported
-                    "s2k",
-                    "s2k_fo"
-                ],
-                "u": self.email.clone(), // u = username
-            }
-        });
-
-        debug!("Sending initial login request");
-
-        let response = self
-            .grandslam_client
-            .plist_request(&gs_service_url, &req1, None, self.err_429_retries)
-            .await
-            .context("Failed to send initial login request")?
-            .check_grandslam_error()
+        tracing::info!(target: "watchbridge_auth", "GrandSlam initial request");
+        let mut raw = self
+            .send_init_request(&gs_service_url, &cpd, &a_pub)
+            .await?;
+        // Only an explicit sync challenge can trigger this single retry.
+        if let Some(sim) = resync::challenge(&raw) {
+            tracing::info!(target: "watchbridge_auth", "Anisette resync requested");
+            cpd = self
+                .anisette_generator
+                .resync(&sim)
+                .await
+                .context("Anisette resync failed")?
+                .get_client_provided_data();
+            raw = self
+                .send_init_request(&gs_service_url, &cpd, &a_pub)
+                .await
+                .context("Failed to send resynced init request")?;
+        }
+        let response = raw.check_grandslam_error()
+            .inspect_err(|_| tracing::info!(target: "watchbridge_auth", "GrandSlam initial request rejected"))
             .context("GrandSlam error during initial login request")?;
 
+        tracing::info!(target: "watchbridge_auth", "GrandSlam initial request accepted");
         debug!("Login step 1 completed");
 
         let salt = response
@@ -957,12 +990,17 @@ impl AppleAccount {
 
         debug!("Sending proof login request");
 
-        let mut close_headers = HeaderMap::new();
-        close_headers.insert("Connection", HeaderValue::from_static("close"));
+        let mut proof_headers = HeaderMap::new();
+        proof_headers.insert("Connection", HeaderValue::from_static("close"));
 
         let response2 = self
             .grandslam_client
-            .plist_request(&gs_service_url, &req2, Some(close_headers), self.err_429_retries)
+            .plist_request(
+                &gs_service_url,
+                &req2,
+                Some(proof_headers),
+                self.err_429_retries,
+            )
             .await
             .context("Failed to send proof login request")?
             .check_grandslam_error()

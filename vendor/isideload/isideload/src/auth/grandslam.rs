@@ -240,7 +240,9 @@ impl GrandSlam {
     /// fallback once Apple has rejected the reported one
     fn active_client_info(&self) -> &AnisetteClientInfo {
         if self.fallback_used.load(Ordering::Relaxed) {
-            self.fallback_client_info.as_ref().expect("fallback identity set")
+            self.fallback_client_info
+                .as_ref()
+                .expect("fallback identity set")
         } else {
             &self.client_info
         }
@@ -266,6 +268,11 @@ impl GrandSlam {
             "User-Agent",
             HeaderValue::from_str(&client_info.user_agent)?,
         );
+        headers.insert("X-Apple-Client-App-Name", HeaderValue::from_static("Xcode"));
+        headers.insert(
+            "X-Apple-I-Client-Bundle-Id",
+            HeaderValue::from_static("com.apple.dt.Xcode"),
+        );
         headers.insert(
             "X-Xcode-Version",
             HeaderValue::from_static("27.0 (27A5218g)"),
@@ -274,6 +281,7 @@ impl GrandSlam {
             "X-Apple-App-Info",
             HeaderValue::from_static("com.apple.gs.xcode.auth"),
         );
+        headers.insert("X-Apple-I-SRL-NO", HeaderValue::from_str("C02000000000")?);
         headers.insert(
             reqwest::header::CONNECTION,
             HeaderValue::from_static("close"),
@@ -365,7 +373,11 @@ mod tests {
         assert!(is_stale_identity_rejection(&response_with_ec(
             ERROR_STALE_CLIENT_IDENTITY
         )));
-        assert!(!is_stale_identity_rejection(&response_with_ec(-22421)));
+        for code in [-22421, -20970, -29004, -22410] {
+            let response = response_with_ec(code);
+            assert!(!is_stale_identity_rejection(&response));
+            assert!(response.check_grandslam_error().is_err());
+        }
         assert!(!is_stale_identity_rejection(&Dictionary::new()));
     }
 
@@ -377,5 +389,33 @@ mod tests {
             plist::Value::Integer(ERROR_STALE_CLIENT_IDENTITY.into()),
         );
         assert!(is_stale_identity_rejection(&response));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn shared_metadata_matches_client_data() {
+    let client = AnisetteClientInfo {
+        client_info: "test".into(),
+        user_agent: "test".into(),
+    };
+    let cpd =
+        crate::anisette::AnisetteData::for_certificate_policy_tests().get_client_provided_data();
+    for sms in [false, true] {
+        let h = GrandSlam::base_headers(&client, sms).unwrap();
+        assert_eq!(
+            cpd["capp"].as_string(),
+            h["X-Apple-Client-App-Name"].to_str().ok()
+        );
+        assert!(h.contains_key("X-Apple-I-Client-Bundle-Id"));
+        assert!(h.contains_key("X-Apple-I-SRL-NO"));
+        assert_eq!(
+            h["Content-Type"],
+            if sms {
+                "application/json"
+            } else {
+                "text/x-xml-plist"
+            }
+        );
     }
 }

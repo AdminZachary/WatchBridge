@@ -107,3 +107,20 @@ The local candidate uses the five active presets from
 [iLoader v2.4.5](https://github.com/nab138/iloader/blob/v2.4.5/src/pages/Settings.tsx#L38-L46).
 WatchBridge defaults to new.ani.sidestore.io. Saved server choices and existing
 renewal configurations are preserved. No automatic provider switching occurs.
+
+## Authentication changes in 0.1.10
+
+- [#35](https://github.com/AdminZachary/WatchBridge/pull/35) by @mgpjsmgs
+  contributed GrandSlam metadata and state versioning.
+- [#37](https://github.com/AdminZachary/WatchBridge/pull/37) by @zhou112200
+  informed the investigation of sign-in failures. The final integration uses
+  shared metadata and does not include repeated identity changes.
+- Ported the shared GrandSlam headers, client data, state key and explicit
+  resync challenge handling from [isideload 1.0.2](https://crates.io/crates/isideload/1.0.2)
+  as used by iLoader 2.4.8. The base version of this fork is unchanged.
+  Both login steps use refreshed client data after a successful resync.
+  A sync challenge can trigger one retry per initial exchange. An ordinary
+  authentication rejection alone never triggers a resync.
+- Resync sends the challenge and provisioning identifiers to the selected
+  Anisette provider. No other provider is contacted automatically. Older
+  state keys are preserved for rollback.

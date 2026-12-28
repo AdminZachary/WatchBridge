@@ -23,7 +23,9 @@ use crate::util::plist::PlistDataExtract;
 use crate::util::storage::{SideloadingStorage, new_storage};
 use crate::{SideloadError, anisette::remote_v3::websocket::AppWebSocket};
 
-pub const ANISETTE_STATE_KEY: &str = "anisette_state";
+// The login metadata changed. Provision once under a separate key so that
+// v0.1.9 and RC1 keep their own states on rollback. Never migrate the old blob.
+pub const ANISETTE_STATE_KEY: &str = "ani_state_3";
 pub const DEFAULT_ANISETTE_V3_URL: &str = "https://new.ani.sidestore.io";
 
 /// Fixed service endpoints; URL construction performs no network access.
@@ -158,53 +160,11 @@ impl RemoteV3AnisetteProvider {
 #[cfg_attr(not(feature = "wasm"), async_trait::async_trait)]
 impl AnisetteProvider for RemoteV3AnisetteProvider {
     async fn get_anisette_data(&self) -> Result<AnisetteData, Report> {
-        let state = self
-            .state
-            .as_ref()
-            .ok_or(SideloadError::AnisetteNotProvisioned)?;
-        let adi_pb = state
-            .adi_pb
-            .as_ref()
-            .ok_or(SideloadError::AnisetteNotProvisioned)?;
-        let client_info = self.get_client_info().await?;
+        self.fetch_headers(None).await
+    }
 
-        let headers = self
-            .client
-            .post(endpoint_url(&self.url, Endpoint::Headers)?)
-            .header(CONTENT_TYPE, "application/json")
-            .body(
-                serde_json::json!({
-                "identifier": BASE64_STANDARD.encode(state.keychain_identifier),
-                "adi_pb": BASE64_STANDARD.encode(adi_pb)
-                })
-                .to_string(),
-            )
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<AnisetteHeaders>()
-            .await?;
-
-        match headers {
-            AnisetteHeaders::Headers {
-                machine_id,
-                one_time_password,
-                routing_info,
-            } => {
-                let data = AnisetteData {
-                    machine_id,
-                    one_time_password,
-                    routing_info,
-                    _device_description: client_info.client_info.clone(),
-                    device_unique_identifier: state.get_device_id(),
-                    _local_user_id: hex::encode(state.get_md_lu()),
-                    generated_at: SystemTime::now(),
-                };
-
-                Ok(data)
-            }
-            AnisetteHeaders::GetHeadersError { message } => Err(header_error(message)),
-        }
+    async fn resync(&self, sim: &str) -> Result<AnisetteData, Report> {
+        self.fetch_headers(Some(sim)).await
     }
 
     async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report> {
@@ -256,31 +216,92 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
 }
 
 impl RemoteV3AnisetteProvider {
+    async fn fetch_headers(&self, sim: Option<&str>) -> Result<AnisetteData, Report> {
+        let state = self
+            .state
+            .as_ref()
+            .ok_or(SideloadError::AnisetteNotProvisioned)?;
+        let adi_pb = state
+            .adi_pb
+            .as_ref()
+            .ok_or(SideloadError::AnisetteNotProvisioned)?;
+        let client_info = self.get_client_info().await?;
+
+        let mut body = serde_json::json!({
+            "identifier": BASE64_STANDARD.encode(state.keychain_identifier),
+            "adi_pb": BASE64_STANDARD.encode(adi_pb),
+        });
+        if let Some(sim) = sim {
+            body["sim"] = serde_json::Value::String(sim.to_string());
+            body["device_id"] = serde_json::Value::String(state.get_device_id());
+            body["md_lu"] = serde_json::Value::String(hex::encode(state.get_md_lu()));
+        }
+
+        let headers = self
+            .client
+            .post(endpoint_url(&self.url, Endpoint::Headers)?)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body.to_string())
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<AnisetteHeaders>()
+            .await?;
+
+        match headers {
+            AnisetteHeaders::Headers {
+                machine_id,
+                one_time_password,
+                routing_info,
+            } => {
+                let data = AnisetteData {
+                    machine_id,
+                    one_time_password,
+                    routing_info,
+                    _device_description: client_info.client_info.clone(),
+                    device_unique_identifier: state.get_device_id(),
+                    _local_user_id: hex::encode(state.get_md_lu()),
+                    generated_at: SystemTime::now(),
+                };
+
+                Ok(data)
+            }
+            AnisetteHeaders::GetHeadersError { message } => Err(header_error(message)),
+        }
+    }
+
     async fn get_state(&mut self, gs: Arc<GrandSlam>) -> Result<&mut AnisetteState, Report> {
         if self.state.is_none() {
-            if let Ok(Some(state)) = &self.storage.retrieve_data(ANISETTE_STATE_KEY) {
+            let stored = self.storage.retrieve_data(ANISETTE_STATE_KEY);
+            if stored.is_err() {
+                tracing::info!(target: "watchbridge_auth", "Anisette state read failed");
+            }
+            if let Ok(Some(state)) = &stored {
                 if let Ok(state) = plist::from_bytes(state) {
-                    info!("Loaded existing anisette state");
+                    tracing::info!(target: "watchbridge_auth", "Loaded existing anisette state");
                     self.state = Some(state);
                 } else {
                     warn!("Failed to parse existing anisette state, starting fresh");
                     self.state = Some(AnisetteState::new());
                 }
             } else {
-                info!("No existing anisette state found");
+                if stored.is_ok() {
+                    tracing::info!(target: "watchbridge_auth", "Anisette state missing");
+                }
                 self.state = Some(AnisetteState::new());
             }
         }
 
         let state = self.state.as_mut().ok_or_report()?;
         if !state.is_provisioned() {
-            info!("Provisioning required...");
+            tracing::info!(target: "watchbridge_auth", "Provisioning required...");
             Self::provision(state, gs, &self.url, self.websocket_proxy.as_deref())
                 .await
                 .context("Failed to provision")?;
             if !state.is_provisioned() {
                 bail!("Anisette provisioning ended without a usable state");
             }
+            tracing::info!(target: "watchbridge_auth", "Anisette provisioning completed");
         }
         let buf = Vec::new();
         let mut writer = std::io::BufWriter::new(buf);
@@ -288,6 +309,7 @@ impl RemoteV3AnisetteProvider {
         self.storage
             .store_data(ANISETTE_STATE_KEY, &writer.into_inner()?)?;
 
+        tracing::info!(target: "watchbridge_auth", "Anisette state saved");
         Ok(state)
     }
 
@@ -634,6 +656,41 @@ mod recovery_tests {
     use crate::anisette::AnisetteDataGenerator;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::RwLock;
+
+    #[tokio::test]
+    async fn current_state_is_reused_and_reset_preserves_legacy_data() {
+        let storage = crate::util::storage::InMemoryStorage::new();
+        storage.store_data("anisette_state", b"legacy").unwrap();
+        storage.store_data("anisette_state_2", b"rc1").unwrap();
+        let mut state = AnisetteState::new();
+        state.adi_pb = Some(vec![1, 2, 3]);
+        let mut blob = Vec::new();
+        plist::to_writer_xml(&mut blob, &state).unwrap();
+        storage.store_data(ANISETTE_STATE_KEY, &blob).unwrap();
+        let mut provider =
+            RemoteV3AnisetteProvider::new("https://example.invalid", Box::new(storage), "0".into())
+                .unwrap();
+        let gs = Arc::new(GrandSlam::for_certificate_policy_tests(
+            provider.client.clone(),
+        ));
+        let loaded = provider.get_state(gs).await.unwrap();
+        assert_eq!(loaded.keychain_identifier, state.keychain_identifier);
+        assert_eq!(loaded.adi_pb, state.adi_pb);
+        assert!(
+            provider
+                .storage
+                .delete_if_present(ANISETTE_STATE_KEY)
+                .unwrap()
+        );
+        assert_eq!(
+            provider.storage.retrieve_data("anisette_state_2").unwrap(),
+            Some(b"rc1".to_vec())
+        );
+        assert_eq!(
+            provider.storage.retrieve_data("anisette_state").unwrap(),
+            Some(b"legacy".to_vec())
+        );
+    }
 
     #[tokio::test]
     async fn override_requires_no_client_info_endpoint() {

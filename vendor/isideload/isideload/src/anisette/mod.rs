@@ -92,7 +92,8 @@ impl AnisetteData {
             "loc": "en_US",
             "pbe": "false",
             "prkgen": "true",
-            "svct": "iCloud"
+            "svct": "iCloud",
+            "capp": "Xcode"
         });
 
         for (key, value) in headers {
@@ -118,6 +119,10 @@ impl AnisetteData {
 #[cfg_attr(not(feature = "wasm"), async_trait::async_trait)]
 pub trait AnisetteProvider {
     async fn get_anisette_data(&self) -> Result<AnisetteData, Report>;
+
+    async fn resync(&self, _sim: &str) -> Result<AnisetteData, Report> {
+        bail!("Anisette provider does not support resync")
+    }
 
     async fn get_client_info(&self) -> Result<AnisetteClientInfo, Report>;
 
@@ -178,6 +183,14 @@ impl AnisetteDataGenerator {
             result => result?,
         };
         let data = Arc::new(data);
+        self.data = Some(data.clone());
+        Ok(data)
+    }
+
+    pub(crate) async fn resync(&mut self, sim: &str) -> Result<Arc<AnisetteData>, Report> {
+        self.data = None;
+        let provider = self.provider.write().await;
+        let data = Arc::new(provider.resync(sim).await?);
         self.data = Some(data.clone());
         Ok(data)
     }
