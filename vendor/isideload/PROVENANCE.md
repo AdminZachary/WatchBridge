@@ -124,3 +124,8 @@ renewal configurations are preserved. No automatic provider switching occurs.
 - Resync sends the challenge and provisioning identifiers to the selected
   Anisette provider. No other provider is contacted automatically. Older
   state keys are preserved for rollback.
+
+## Sign-in error -20970 (2027-01-01)
+
+Client name, bundle ID and serial number headers in `auth/grandslam.rs` follow upstream isideload
+commit `be83b0a4c0cc904b95d255b6bbe7b6cd0f5e5e08` (1.0.4, used by iLoader 2.4.9).
