@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "iloader"
-version = "0.1.10"
+version = "0.1.11"
 dependencies = [
  "apple-codesign",
  "chrono",
